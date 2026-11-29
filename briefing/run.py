@@ -2,6 +2,7 @@
 import argparse
 import os
 import sys
+from pathlib import Path
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -39,6 +40,7 @@ class Deps:
     archive_dir: str
     dry_run: bool
     log: Callable[[str], None]
+    force: bool = False  # 오늘 이미 보냈어도 다시 보낸다
 
 
 def _to_items(events: list[NewsEvent], ranked: list[RankedItem], articles: list[Article],
@@ -87,8 +89,13 @@ def _build(deps: Deps, today: str) -> Briefing:
     )
 
 
-def run(deps: Deps) -> Literal["sent", "failed"]:
+def run(deps: Deps) -> Literal["sent", "failed", "skipped"]:
     today = deps.now.astimezone(KST).strftime("%Y-%m-%d")
+    # 정시 신호와 예비용 예약이 같은 날 둘 다 돌아도 브리핑은 한 번만 보낸다.
+    # 보관 파일은 전송에 성공한 뒤에만 생기므로 "오늘 보냈다"는 표시로 쓴다.
+    if not deps.dry_run and not deps.force and (Path(deps.archive_dir) / f"{today}.md").exists():
+        deps.log(f"{today} 브리핑은 이미 보냈습니다. 건너뜁니다. (다시 보내려면 --force)")
+        return "skipped"
     deliver = deps.log if deps.dry_run else deps.send
     try:
         briefing = _build(deps, today)
@@ -109,6 +116,7 @@ def run(deps: Deps) -> Literal["sent", "failed"]:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="briefing", description="매일 아침 뉴스 브리핑")
     parser.add_argument("--dry-run", action="store_true", help="슬랙으로 보내지 않고 화면에만 출력한다")
+    parser.add_argument("--force", action="store_true", help="오늘 이미 보냈어도 다시 보낸다")
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")  # 윈도우 콘솔에서 한글과 이모지가 깨지지 않게
 
@@ -132,6 +140,6 @@ def main(argv: list[str]) -> int:
         collect=collect, ask=make_ask_json(settings.model), fetch_markets=fetch_markets,
         send=lambda text: send_slack(text, webhook),
         state_path="state/sent.json", archive_dir="archive",
-        dry_run=args.dry_run, log=print,
+        dry_run=args.dry_run, log=print, force=args.force,
     )
-    return 0 if run(deps) == "sent" else 1
+    return 1 if run(deps) == "failed" else 0

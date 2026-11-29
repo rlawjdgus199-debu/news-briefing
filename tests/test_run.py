@@ -44,7 +44,7 @@ RANKED = [
 
 class Harness:
     def __init__(self, tmp_path, *, events=EVENTS, ranked=RANKED, failed=(), markets=MARKETS,
-                 cluster_error=None, send_error=None, dry_run=False):
+                 cluster_error=None, send_error=None, dry_run=False, force=False):
         self.sent, self.logs, self.ask_calls = [], [], []
         self.events, self.ranked, self.cluster_error, self.send_error = events, ranked, cluster_error, send_error
         self.state_path = tmp_path / "state" / "sent.json"
@@ -54,7 +54,7 @@ class Harness:
             collect=lambda outlets, settings, now: CollectResult(list(ARTICLES), list(failed)),
             ask=self.ask, fetch_markets=lambda specs: markets, send=self.send,
             state_path=str(self.state_path), archive_dir=str(self.archive_dir),
-            dry_run=dry_run, log=self.logs.append,
+            dry_run=dry_run, log=self.logs.append, force=force,
         )
 
     def ask(self, *, system, user, schema):
@@ -168,7 +168,7 @@ def test_google_news_url_is_used_when_it_is_the_only_one(tmp_path):
 def test_second_run_same_day_still_sends_the_same_items(tmp_path):
     first = Harness(tmp_path)
     first.go()
-    second = Harness(tmp_path)
+    second = Harness(tmp_path, force=True)
     assert second.go() == "sent"
     assert "연준 금리 인하" not in second.ask_calls[0]  # 오늘 보낸 것은 "이미 보낸 소식"에 넣지 않는다
     assert "💰 *경제·IT (2건)*" in second.sent[0]
@@ -206,3 +206,24 @@ def test_failure_reason_is_logged_as_well_as_sent(tmp_path):
     h = Harness(tmp_path, failed=["cn1", "yna"])
     h.go()
     assert any("매체 4곳 중 2곳 수집 실패" in line for line in h.logs)
+
+
+def test_skips_when_todays_briefing_was_already_sent(tmp_path):
+    # 예비용 예약 실행이 뒤늦게 돌아도 같은 브리핑이 두 번 가지 않는다.
+    Harness(tmp_path).go()
+    again = Harness(tmp_path)
+    assert again.go() == "skipped"
+    assert again.sent == [] and again.ask_calls == []
+    assert any("이미 보냈" in line for line in again.logs)
+
+
+def test_force_sends_again_even_if_already_sent(tmp_path):
+    Harness(tmp_path).go()
+    again = Harness(tmp_path, force=True)
+    assert again.go() == "sent" and len(again.sent) == 1
+
+
+def test_dry_run_is_never_skipped(tmp_path):
+    Harness(tmp_path).go()
+    again = Harness(tmp_path, dry_run=True)
+    assert again.go() == "sent" and any("연준 금리 인하" in line for line in again.logs)
