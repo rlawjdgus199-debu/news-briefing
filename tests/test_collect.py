@@ -101,3 +101,14 @@ def test_outlet_with_only_old_articles_is_quiet_not_failed():
     # 피드는 정상인데 최근 24시간 기사가 없는 매체(주말·공휴일)는 실패가 아니다.
     r = collect([outlet()], SETTINGS, NOW + timedelta(days=7), serve({"u1": fx("rss.xml")}))
     assert r.articles == [] and r.failed_outlet_ids == []
+
+
+def test_feed_errors_say_which_feed_failed_and_why():
+    # 실패한 날 실행 기록만 보고 원인(차단, 시간 초과 등)을 알 수 있어야 한다.
+    r = collect([outlet(name="한국경제", feeds=["nope", "u1"])], SETTINGS, NOW, serve({"u1": fx("atom.xml")}))
+    assert r.feed_errors == ["한국경제 nope: OSError: 404"]
+
+
+def test_empty_and_broken_feeds_are_reported_too():
+    r = collect([outlet(feeds=["u1", "u2"])], SETTINGS, NOW, serve({"u1": fx("empty.xml"), "u2": fx("broken.xml")}))
+    assert r.feed_errors == ["X u1: 기사 0건", "X u2: ValueError: 피드를 읽을 수 없습니다"]

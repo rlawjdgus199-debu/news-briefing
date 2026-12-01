@@ -44,14 +44,14 @@ RANKED = [
 
 class Harness:
     def __init__(self, tmp_path, *, events=EVENTS, ranked=RANKED, failed=(), markets=MARKETS,
-                 cluster_error=None, send_error=None, dry_run=False, force=False):
+                 cluster_error=None, send_error=None, dry_run=False, force=False, feed_errors=()):
         self.sent, self.logs, self.ask_calls = [], [], []
         self.events, self.ranked, self.cluster_error, self.send_error = events, ranked, cluster_error, send_error
         self.state_path = tmp_path / "state" / "sent.json"
         self.archive_dir = tmp_path / "archive"
         self.deps = Deps(
             now=NOW, outlets=OUTLETS, settings=load_settings(),
-            collect=lambda outlets, settings, now: CollectResult(list(ARTICLES), list(failed)),
+            collect=lambda outlets, settings, now: CollectResult(list(ARTICLES), list(failed), list(feed_errors)),
             ask=self.ask, fetch_markets=lambda specs: markets, send=self.send,
             state_path=str(self.state_path), archive_dir=str(self.archive_dir),
             dry_run=dry_run, log=self.logs.append, force=force,
@@ -227,3 +227,10 @@ def test_dry_run_is_never_skipped(tmp_path):
     Harness(tmp_path).go()
     again = Harness(tmp_path, dry_run=True)
     assert again.go() == "sent" and any("연준 금리 인하" in line for line in again.logs)
+
+
+def test_feed_errors_are_written_to_the_run_log(tmp_path):
+    h = Harness(tmp_path, failed=["cn1"], feed_errors=["SCMP u1: URLError: timed out"])
+    assert h.go() == "sent"
+    assert "피드 실패: SCMP u1: URLError: timed out" in h.logs
+    assert "timed out" not in h.sent[0]  # 슬랙 브리핑에는 싣지 않는다

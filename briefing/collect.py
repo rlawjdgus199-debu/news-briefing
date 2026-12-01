@@ -5,7 +5,7 @@ import re
 import urllib.request
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 
 import feedparser
@@ -24,6 +24,8 @@ _SPACE = re.compile(r"\s+")
 class CollectResult:
     articles: list[Article]
     failed_outlet_ids: list[str]
+    # 읽지 못한 피드마다 "매체 주소: 이유" 한 줄. 실행 기록용이며 브리핑에는 싣지 않는다.
+    feed_errors: list[str] = field(default_factory=list)
 
 
 def http_get_text(url: str) -> str:
@@ -67,14 +69,20 @@ def parse_feed(xml: str, outlet: Outlet) -> list[Article]:
 
 
 def _collect_outlet(outlet: Outlet, settings: Settings, now: datetime,
-                    fetch_text: FetchText) -> tuple[list[Article], bool]:
-    """(최근 기사들, 피드에서 기사를 하나라도 읽었는가)를 돌려준다."""
+                    fetch_text: FetchText) -> tuple[list[Article], bool, list[str]]:
+    """(최근 기사들, 피드에서 기사를 하나라도 읽었는가, 읽지 못한 피드와 이유)를 돌려준다."""
     found: list[Article] = []
+    errors: list[str] = []
     for url in outlet.feeds:
         try:
-            found.extend(parse_feed(fetch_text(url), outlet))
-        except Exception:
-            continue  # 피드 하나의 실패는 넘어간다. 전부 실패하면 0건이 되어 실패로 잡힌다.
+            parsed = parse_feed(fetch_text(url), outlet)
+        except Exception as e:
+            # 피드 하나의 실패는 넘어간다. 전부 실패하면 0건이 되어 실패로 잡힌다.
+            errors.append(f"{outlet.name} {url}: {type(e).__name__}: {e}")
+            continue
+        if not parsed:
+            errors.append(f"{outlet.name} {url}: 기사 0건")
+        found.extend(parsed)
     cutoff = now - timedelta(hours=settings.window_hours)
     seen_urls: set[str] = set()
     seen_titles: set[str] = set()
@@ -90,7 +98,7 @@ def _collect_outlet(outlet: Outlet, settings: Settings, now: datetime,
         elif a.published_at >= cutoff:
             dated.append(a)
     dated.sort(key=lambda a: a.published_at, reverse=True)
-    return (dated + undated)[: outlet.max_items], bool(found)
+    return (dated + undated)[: outlet.max_items], bool(found), errors
 
 
 def collect(outlets: list[Outlet], settings: Settings, now: datetime,
@@ -99,10 +107,12 @@ def collect(outlets: list[Outlet], settings: Settings, now: datetime,
         per_outlet = list(pool.map(lambda o: _collect_outlet(o, settings, now, fetch_text), outlets))
     articles: list[Article] = []
     failed: list[str] = []
-    for outlet, (found, readable) in zip(outlets, per_outlet):
+    feed_errors: list[str] = []
+    for outlet, (found, readable, errors) in zip(outlets, per_outlet):
+        feed_errors.extend(errors)
         # 피드를 못 읽었거나 비어 있으면 실패. 읽었는데 최근 기사가 없을 뿐이면(주말 등) 실패가 아니다.
         if not readable:
             failed.append(outlet.id)
         for a in found:
             articles.append(replace(a, id=f"a{len(articles) + 1}"))
-    return CollectResult(articles, failed)
+    return CollectResult(articles, failed, feed_errors)

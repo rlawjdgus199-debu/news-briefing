@@ -70,6 +70,8 @@ def _build(deps: Deps, today: str) -> Briefing:
     collected = deps.collect(deps.outlets, s, deps.now)
     failed = collected.failed_outlet_ids
     deps.log(f"수집: 기사 {len(collected.articles)}건, 실패 매체 {len(failed)}곳")
+    for line in collected.feed_errors:
+        deps.log(f"피드 실패: {line}")
     if len(failed) * 2 >= len(deps.outlets):
         raise BriefingError(f"매체 {len(deps.outlets)}곳 중 {len(failed)}곳 수집 실패")
 
